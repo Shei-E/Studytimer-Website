@@ -1117,6 +1117,7 @@
         <input type="text" class="session-edit-input" data-field="end" value="${session.endTime}" placeholder="HH:MM" maxlength="5">
         <input type="number" class="session-edit-input session-edit-dur" data-field="dur" value="${totalDurMin}" min="1" max="999" title="Total duration in minutes">
         <span class="session-edit-unit">m</span>
+        <button type="button" class="session-calculate-btn" title="Calculate duration from start and end times">calculate time</button>
         <button type="button" class="session-delete-btn" title="Remove session" aria-label="Remove session">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="3 6 5 6 21 6"></polyline>
@@ -1145,6 +1146,39 @@
     const inputs = itemEl.querySelectorAll('.session-edit-input');
     inputs[0].focus();
     inputs[0].select();
+
+    const calculateBtn = itemEl.querySelector('.session-calculate-btn');
+    calculateBtn.addEventListener('mousedown', (e) => {
+      // Keep focus in the editor so clicking the button does not commit the edit.
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    calculateBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const parseTime = (value) => {
+        const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+        if (!match) return null;
+        const hours = parseInt(match[1], 10);
+        const minutes = parseInt(match[2], 10);
+        if (hours > 23 || minutes > 59) return null;
+        return hours * 60 + minutes;
+      };
+
+      const startMinutes = parseTime(inputs[0].value);
+      const endMinutes = parseTime(inputs[1].value);
+      if (startMinutes === null || endMinutes === null) {
+        const invalidInput = startMinutes === null ? inputs[0] : inputs[1];
+        invalidInput.focus();
+        invalidInput.select();
+        return;
+      }
+
+      let durationMinutes = endMinutes - startMinutes;
+      if (durationMinutes < 0) durationMinutes += 24 * 60;
+      inputs[2].value = durationMinutes;
+      inputs[2].focus();
+      inputs[2].select();
+    });
 
     function commitSessionEdit() {
       if (committed) return;

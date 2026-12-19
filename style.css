@@ -1128,6 +1128,34 @@ body {
   display: none;
 }
 
+.session-calculate-btn {
+  background: transparent;
+  border: 1.5px solid var(--theme-summary-text);
+  border-radius: 999px;
+  color: var(--theme-summary-text);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  margin-left: auto;
+  opacity: 0.8;
+  outline: none;
+  padding: 4px 7px;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+  white-space: nowrap;
+}
+
+.session-calculate-btn:hover,
+.session-calculate-btn:focus-visible {
+  opacity: 1;
+  transform: scale(1.04);
+}
+
+.session-edit-row .session-delete-btn {
+  margin-left: 0;
+}
+
 .session-delete-btn {
   background: transparent;
   border: none;
