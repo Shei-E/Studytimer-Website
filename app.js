@@ -16,6 +16,8 @@
     overtimeSeconds: 0,
     overtimeEnabled: true,
     timerInterval: null,
+    timerEndsAt: null, // Wall-clock deadline for a running countdown
+    overtimeStartedAt: null, // Wall-clock start time for overtime
     sessionStartTimestamp: null,
     sessionsHistory: [], // Array of { id, startTime, endTime, workSec, otSec, totalSec }
     dailyLog: {},        // Map of "YYYY-MM-DD" -> totalSeconds studied that day
@@ -302,6 +304,37 @@
   }
 
   // --- Core Timer Controller ---
+  // Browsers throttle or suspend setInterval in background tabs and while a
+  // device sleeps. The interval therefore only refreshes the display; the
+  // actual countdown is always derived from a wall-clock deadline. That way,
+  // missed ticks do not make the timer fall behind or appear stopped.
+  function startTicking() {
+    clearInterval(state.timerInterval);
+    state.timerInterval = setInterval(handleTick, 250);
+  }
+
+  function stopTicking() {
+    clearInterval(state.timerInterval);
+    state.timerInterval = null;
+  }
+
+  function syncTimerWithClock(now = Date.now()) {
+    if (state.timerState === 'running' && state.timerEndsAt !== null) {
+      const remainingMs = state.timerEndsAt - now;
+      if (remainingMs <= 0) {
+        const completedAt = state.timerEndsAt;
+        state.remainingSeconds = 0;
+        state.timerEndsAt = null;
+        onTimerComplete(completedAt, now);
+        return true;
+      }
+      state.remainingSeconds = Math.ceil(remainingMs / 1000);
+    } else if (state.timerState === 'overtime' && state.overtimeStartedAt !== null) {
+      state.overtimeSeconds = Math.max(0, Math.floor((now - state.overtimeStartedAt) / 1000));
+    }
+    return false;
+  }
+
   function startTimer() {
     if (state.timerState === 'running' || state.timerState === 'overtime') return;
 
@@ -311,44 +344,52 @@
       return;
     }
 
+    const now = Date.now();
+
     // Immediate Overtime Mode if workDuration === 0
     if (state.mode === 'work' && state.workDuration === 0) {
       state.timerState = 'overtime';
       state.overtimeSeconds = 0;
-      state.sessionStartTimestamp = formatHHMM(new Date());
+      state.overtimeStartedAt = now;
+      state.timerEndsAt = null;
+      state.sessionStartTimestamp = formatHHMM(new Date(now));
       body.className = 'theme-ot';
       updateUI();
-
-      clearInterval(state.timerInterval);
-      state.timerInterval = setInterval(handleTick, 1000);
+      startTicking();
       return;
     }
 
     if (state.timerState === 'stopped') {
       if (state.mode === 'work') {
         state.remainingSeconds = state.workDuration;
-        state.sessionStartTimestamp = formatHHMM(new Date());
+        state.sessionStartTimestamp = formatHHMM(new Date(now));
       } else {
         state.remainingSeconds = state.breakDuration;
       }
     }
 
     state.timerState = 'running';
+    state.timerEndsAt = now + Math.max(0, state.remainingSeconds) * 1000;
+    state.overtimeStartedAt = null;
     updateUI();
-
-    clearInterval(state.timerInterval);
-    state.timerInterval = setInterval(handleTick, 1000);
+    startTicking();
   }
 
   function pauseTimer() {
     if (state.timerState !== 'running') return;
-    clearInterval(state.timerInterval);
+    // If the deadline passed while ticks were throttled, complete the timer
+    // instead of pausing the next phase that replaced it.
+    if (syncTimerWithClock()) return;
+    stopTicking();
+    state.timerEndsAt = null;
     state.timerState = 'paused';
     updateUI();
   }
 
   function cancelTimer() {
-    clearInterval(state.timerInterval);
+    // Catch up first: the timer may have completed while the tab was asleep.
+    if (syncTimerWithClock()) return;
+    stopTicking();
 
     // Record cancelled pomodoro session to history if time elapsed
     let elapsed = 0;
@@ -382,6 +423,8 @@
 
     state.timerState = 'stopped';
     state.overtimeSeconds = 0;
+    state.timerEndsAt = null;
+    state.overtimeStartedAt = null;
     state.sessionStartTimestamp = null;
 
     if (state.mode === 'work') {
@@ -400,54 +443,50 @@
 
   function handleTick() {
     checkDayRollover();
-    if (state.timerState === 'running') {
-      state.remainingSeconds--;
-
-      if (state.remainingSeconds <= 0) {
-        state.remainingSeconds = 0;
-        onTimerComplete();
-        return;
-      }
-    } else if (state.timerState === 'overtime') {
-      state.overtimeSeconds++;
-    }
-
+    syncTimerWithClock();
     updateDisplayReadout();
     updatePageTitle();
   }
 
-  function onTimerComplete() {
+  function onTimerComplete(completedAt = Date.now(), now = Date.now()) {
     if (state.mode === 'work') {
       playBellChime(NOTES.E5, NOTES.G5); // Work ends: E -> G
 
       if (state.overtimeEnabled) {
-        // Transition to Overtime Mode!
+        // Overtime starts at the work deadline, even if this completion is
+        // only noticed after the browser wakes the tab up again.
         state.timerState = 'overtime';
-        state.overtimeSeconds = 0;
+        state.overtimeStartedAt = completedAt;
+        state.overtimeSeconds = Math.max(0, Math.floor((now - completedAt) / 1000));
         body.className = 'theme-ot';
         updateUI();
+        startTicking();
       } else {
         // OT off: log session & switch to break mode (stopped — user must press play)
-        logCompletedSession();
+        stopTicking();
+        logCompletedSession(completedAt);
         transitionToBreak(false);
       }
     } else {
-      // Break Timer Finished -> Transition back to Work Mode
+      // Break Timer Finished -> Transition back to Work Mode. Passing the
+      // break deadline lets an auto-started work timer catch up correctly
+      // if the tab slept through part or all of that work session too.
       playBellChime(NOTES.C5, NOTES.E5); // Break ends: C -> E
-      transitionToWork();
+      transitionToWork(completedAt, now);
     }
   }
 
   function finishOvertimeSession() {
     if (state.timerState !== 'overtime') return;
+    syncTimerWithClock();
     playBellChime(NOTES.G5, NOTES.C6); // OT ends: G -> C (C6 is 1 octave higher than C5)
-    clearInterval(state.timerInterval);
+    stopTicking();
     logCompletedSession();
     transitionToBreak();
   }
 
-  function logCompletedSession() {
-    const now = new Date();
+  function logCompletedSession(endedAt = Date.now()) {
+    const now = new Date(endedAt);
     const endTime = formatHHMM(now);
     const workSec = (state.workDuration !== null && !isNaN(state.workDuration)) ? state.workDuration : 0;
     const otSec = state.overtimeSeconds || 0;
@@ -456,7 +495,7 @@
     const dayKey = getDayKey(now);
 
     state.sessionsHistory.push({
-      id: Date.now(),
+      id: endedAt,
       dayKey: dayKey,
       startTime: startTime,
       endTime: endTime,
@@ -467,6 +506,8 @@
     });
 
     state.overtimeSeconds = 0;
+    state.timerEndsAt = null;
+    state.overtimeStartedAt = null;
     state.sessionStartTimestamp = null;
     saveHistory();
     rebuildDailyLog();
@@ -477,22 +518,28 @@
   function transitionToBreak(autoStart = true) {
     state.mode = 'break';
     state.remainingSeconds = state.breakDuration;
+    state.overtimeSeconds = 0;
+    state.timerEndsAt = null;
+    state.overtimeStartedAt = null;
     body.className = 'theme-break';
-    clearInterval(state.timerInterval);
+    stopTicking();
 
     if (autoStart) {
       state.timerState = 'running';
-      state.timerInterval = setInterval(handleTick, 1000);
+      state.timerEndsAt = Date.now() + Math.max(0, state.remainingSeconds) * 1000;
+      startTicking();
     } else {
       state.timerState = 'stopped';
     }
     updateUI();
   }
 
-  function transitionToWork() {
+  function transitionToWork(startedAt = Date.now(), now = Date.now()) {
     state.mode = 'work';
     body.className = 'theme-work';
-    clearInterval(state.timerInterval);
+    stopTicking();
+    state.timerEndsAt = null;
+    state.overtimeStartedAt = null;
 
     if (!state.timerHasBeenSet || state.workDuration === null || isNaN(state.workDuration)) {
       state.remainingSeconds = 0;
@@ -505,26 +552,37 @@
     state.overtimeSeconds = 0;
 
     if (state.overtimeEnabled) {
+      state.sessionStartTimestamp = formatHHMM(new Date(startedAt));
       if (state.workDuration === 0) {
         state.timerState = 'overtime';
-        state.overtimeSeconds = 0;
-        state.sessionStartTimestamp = formatHHMM(new Date());
+        state.overtimeStartedAt = startedAt;
+        state.overtimeSeconds = Math.max(0, Math.floor((now - startedAt) / 1000));
         body.className = 'theme-ot';
-        state.timerInterval = setInterval(handleTick, 1000);
       } else {
         // OT on: auto-start the next work session after break ends
         state.timerState = 'running';
-        state.sessionStartTimestamp = formatHHMM(new Date());
-        state.timerInterval = setInterval(handleTick, 1000);
+        state.timerEndsAt = startedAt + state.workDuration * 1000;
       }
+      startTicking();
+      // If the tab slept through the whole auto-started work session, move
+      // straight into overtime with the correct elapsed overtime.
+      syncTimerWithClock(now);
     } else {
       // OT off: reset to stopped, user presses play to begin
       state.timerState = 'stopped';
+      state.sessionStartTimestamp = null;
     }
     updateUI();
   }
 
   function switchMode(newMode) {
+    if (state.mode === newMode) return;
+
+    // Catch up before deciding what elapsed. If catching up completed the
+    // timer and already changed mode, do not also apply this stale click to
+    // the new phase.
+    const modeBeforeSync = state.mode;
+    if (syncTimerWithClock() && state.mode !== modeBeforeSync) return;
     if (state.mode === newMode) return;
 
     // If leaving work mode while timer was running/paused with elapsed work time, preserve and log it!
@@ -559,11 +617,13 @@
       }
     }
 
-    clearInterval(state.timerInterval);
+    stopTicking();
 
     state.mode = newMode;
     state.timerState = 'stopped';
     state.overtimeSeconds = 0;
+    state.timerEndsAt = null;
+    state.overtimeStartedAt = null;
     state.sessionStartTimestamp = null;
 
     if (newMode === 'work') {
@@ -603,24 +663,41 @@
   }
 
   function saveInlineTime() {
+    // Do not apply an edit made for the old phase if the timer completed
+    // while the editor was open or the tab was asleep.
+    if (syncTimerWithClock()) {
+      closeInlineTimeEditor();
+      return;
+    }
+
     const val = inlineTimeInput.value.trim();
     if (val !== '') {
       const mins = parseInt(val, 10);
       // Allow 0 for work mode (triggers instant overtime), but break must be > 0
       const isValid = !isNaN(mins) && mins <= 360 && (state.mode === 'work' ? mins >= 0 : mins > 0);
       if (isValid) {
+        const newDuration = mins * 60;
+        const currentDuration = state.mode === 'break' ? state.breakDuration : state.workDuration;
+
         if (state.mode === 'break') {
-          state.breakDuration = mins * 60;
-          savePreferences();
-          // Apply the new duration immediately regardless of timer state
-          state.remainingSeconds = state.breakDuration;
+          state.breakDuration = newDuration;
         } else {
-          state.workDuration = mins * 60;
+          state.workDuration = newDuration;
           state.timerHasBeenSet = true;
-          savePreferences();
-          // Apply the new duration immediately regardless of timer state
-          if (state.mode === 'work') {
-            state.remainingSeconds = state.workDuration;
+        }
+        savePreferences();
+
+        // Opening and closing the editor without changing the value used to
+        // reset remainingSeconds to the full duration, making a running
+        // timer look as though it had not been running. Only restart the
+        // countdown when the duration actually changed.
+        if (newDuration !== currentDuration) {
+          state.remainingSeconds = newDuration;
+          if (state.timerState === 'running') {
+            state.timerEndsAt = Date.now() + newDuration * 1000;
+            if (state.mode === 'work') {
+              state.sessionStartTimestamp = formatHHMM(new Date());
+            }
           }
         }
       }
@@ -1228,6 +1305,14 @@
 
   // --- Event Listeners ---
   function attachEventListeners() {
+    // Catch up immediately when returning to the tab/app. Background tabs
+    // and sleeping devices may not run interval callbacks at all.
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) handleTick();
+    });
+    window.addEventListener('focus', handleTick);
+    window.addEventListener('pageshow', handleTick);
+
     // Mode Switcher Tabs
     tabWork.addEventListener('click', () => switchMode('work'));
     tabBreak.addEventListener('click', () => switchMode('break'));
