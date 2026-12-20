@@ -1011,6 +1011,90 @@
     }
   }
 
+  // Swipe left on a summary row to reveal its edit/delete controls.
+  function attachSwipeLeft(itemEl, onSwipeLeft) {
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchLastX = 0;
+    let isDragging = false;
+    let dirLocked = false;
+    let isHoriz = false;
+
+    itemEl.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1 || itemEl.classList.contains('editing')) return;
+      touchStartX = touchLastX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      isDragging = true;
+      dirLocked = false;
+      isHoriz = false;
+      itemEl.style.transition = 'none';
+    }, { passive: true });
+
+    itemEl.addEventListener('touchmove', (e) => {
+      if (!isDragging || e.touches.length !== 1) return;
+      touchLastX = e.touches[0].clientX;
+      const dx = touchLastX - touchStartX;
+      const dy = e.touches[0].clientY - touchStartY;
+
+      if (!dirLocked) {
+        if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
+          isHoriz = Math.abs(dx) > Math.abs(dy);
+          dirLocked = true;
+        }
+      }
+
+      if (!isHoriz) return;
+
+      // Prevent vertical scrolling or popover drag while swiping horizontally
+      e.preventDefault();
+      e.stopPropagation();
+
+      // Slide left only (negative translation), capped at max 60px
+      if (dx <= 0) {
+        const clamped = Math.max(-60, dx);
+        itemEl.style.transform = `translateX(${clamped}px)`;
+      } else {
+        itemEl.style.transform = 'translateX(0)';
+      }
+    }, { passive: false });
+
+    itemEl.addEventListener('touchend', (e) => {
+      if (!isDragging) return;
+      isDragging = false;
+
+      if (!isHoriz) {
+        itemEl.style.transition = 'transform 0.18s ease-out';
+        itemEl.style.transform = 'translateX(0)';
+        return;
+      }
+
+      const dx = (e.changedTouches && e.changedTouches.length > 0)
+        ? e.changedTouches[0].clientX - touchStartX
+        : touchLastX - touchStartX;
+
+      // Animate sliding back to original position
+      itemEl.style.transition = 'transform 0.18s ease-out';
+      itemEl.style.transform = 'translateX(0)';
+
+      // If swiped left (at least 20px), activate editing after the slide-back animation finishes
+      if (dx <= -20) {
+        setTimeout(() => {
+          if (itemEl.isConnected && !itemEl.classList.contains('editing')) {
+            itemEl.style.transform = '';
+            itemEl.style.transition = '';
+            onSwipeLeft();
+          }
+        }, 180);
+      }
+    });
+
+    itemEl.addEventListener('touchcancel', () => {
+      isDragging = false;
+      itemEl.style.transition = 'transform 0.18s ease-out';
+      itemEl.style.transform = 'translateX(0)';
+    });
+  }
+
   function renderSessionsPanel() {
     // Grid population
     sessionsGrid.innerHTML = '';
@@ -1051,87 +1135,7 @@
       itemEl.title = 'Swipe left or double-click to edit';
       itemEl.addEventListener('dblclick', () => editSession(absoluteIndex, itemEl, session));
 
-      // Swipe left interaction: drags item left, then activates editing on release
-      let touchStartX = 0;
-      let touchStartY = 0;
-      let touchLastX = 0;
-      let isDragging = false;
-      let dirLocked = false;
-      let isHoriz = false;
-
-      itemEl.addEventListener('touchstart', (e) => {
-        if (e.touches.length !== 1 || itemEl.classList.contains('editing')) return;
-        touchStartX = touchLastX = e.touches[0].clientX;
-        touchStartY = e.touches[0].clientY;
-        isDragging = true;
-        dirLocked = false;
-        isHoriz = false;
-        itemEl.style.transition = 'none';
-      }, { passive: true });
-
-      itemEl.addEventListener('touchmove', (e) => {
-        if (!isDragging || e.touches.length !== 1) return;
-        touchLastX = e.touches[0].clientX;
-        const dx = touchLastX - touchStartX;
-        const dy = e.touches[0].clientY - touchStartY;
-
-        if (!dirLocked) {
-          if (Math.abs(dx) > 5 || Math.abs(dy) > 5) {
-            isHoriz = Math.abs(dx) > Math.abs(dy);
-            dirLocked = true;
-          }
-        }
-
-        if (!isHoriz) return;
-
-        // Prevent vertical scrolling or popover drag while swiping horizontally
-        e.preventDefault();
-        e.stopPropagation();
-
-        // Slide left only (negative translation), capped at max 60px
-        if (dx <= 0) {
-          const clamped = Math.max(-60, dx);
-          itemEl.style.transform = `translateX(${clamped}px)`;
-        } else {
-          itemEl.style.transform = 'translateX(0)';
-        }
-      }, { passive: false });
-
-      itemEl.addEventListener('touchend', (e) => {
-        if (!isDragging) return;
-        isDragging = false;
-
-        if (!isHoriz) {
-          itemEl.style.transition = 'transform 0.18s ease-out';
-          itemEl.style.transform = 'translateX(0)';
-          return;
-        }
-
-        const dx = (e.changedTouches && e.changedTouches.length > 0)
-          ? e.changedTouches[0].clientX - touchStartX
-          : touchLastX - touchStartX;
-
-        // Animate sliding back to original position
-        itemEl.style.transition = 'transform 0.18s ease-out';
-        itemEl.style.transform = 'translateX(0)';
-
-        // If swiped left (at least 20px), activate editing after the slide-back animation finishes
-        if (dx <= -20) {
-          setTimeout(() => {
-            if (itemEl.isConnected && !itemEl.classList.contains('editing')) {
-              itemEl.style.transform = '';
-              itemEl.style.transition = '';
-              editSession(absoluteIndex, itemEl, session);
-            }
-          }, 180);
-        }
-      });
-
-      itemEl.addEventListener('touchcancel', () => {
-        isDragging = false;
-        itemEl.style.transition = 'transform 0.18s ease-out';
-        itemEl.style.transform = 'translateX(0)';
-      });
+      attachSwipeLeft(itemEl, () => editSession(absoluteIndex, itemEl, session));
 
       sessionsGrid.appendChild(itemEl);
     });
@@ -1140,6 +1144,7 @@
   function renderDailyLogPanel() {
     if (!dailyLogGrid) return;
     dailyLogGrid.innerHTML = '';
+    const dailyLogTip = document.getElementById('dailyLogTip');
 
     const currentTodayKey = getDayKey(new Date());
 
@@ -1150,8 +1155,11 @@
 
     if (entries.length === 0) {
       dailyLogGrid.innerHTML = `<div class="no-sessions">No completed study days recorded yet</div>`;
+      if (dailyLogTip) dailyLogTip.style.display = 'none';
       return;
     }
+
+    if (dailyLogTip) dailyLogTip.style.display = 'block';
 
     entries.forEach(([key, secs]) => {
       const itemEl = document.createElement('div');
@@ -1177,6 +1185,9 @@
         <span class="daily-log-date">${formatDayLabel(key)} ${todayBadgeHtml}</span>
         <span class="daily-log-time">${timeStr}</span>
       `;
+      itemEl.title = 'Swipe left or double-click to delete log';
+      itemEl.addEventListener('dblclick', () => editDailyLog(key, itemEl));
+      attachSwipeLeft(itemEl, () => editDailyLog(key, itemEl));
       dailyLogGrid.appendChild(itemEl);
     });
   }
@@ -1298,6 +1309,48 @@
 
   function removeSession(sessionIndex) {
     state.sessionsHistory.splice(sessionIndex, 1);
+    saveHistory();
+    rebuildDailyLog();
+    renderSummary();
+  }
+
+  // --- Daily Log Delete (same interaction as deleting a session) ---
+  function editDailyLog(dayKey, itemEl) {
+    if (itemEl.classList.contains('editing')) return;
+    itemEl.classList.add('editing');
+
+    const deleteBtn = document.createElement('button');
+    deleteBtn.type = 'button';
+    deleteBtn.className = 'session-delete-btn daily-log-delete-btn';
+    deleteBtn.title = 'Remove log';
+    deleteBtn.setAttribute('aria-label', 'Remove log');
+    deleteBtn.innerHTML = `
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+        <polyline points="3 6 5 6 21 6"></polyline>
+        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+        <line x1="10" y1="11" x2="10" y2="17"></line>
+        <line x1="14" y1="11" x2="14" y2="17"></line>
+      </svg>
+    `;
+    deleteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      removeDailyLog(dayKey);
+    });
+    deleteBtn.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') renderSummary();
+    });
+    itemEl.appendChild(deleteBtn);
+    deleteBtn.focus();
+  }
+
+  function removeDailyLog(dayKey) {
+    // A daily log is the total of that day's sessions, so remove both;
+    // otherwise rebuildDailyLog would recreate the log from the sessions.
+    state.sessionsHistory = state.sessionsHistory.filter(session => {
+      const sessionDayKey = session.dayKey || getDayKey(session.id ? new Date(session.id) : new Date());
+      return sessionDayKey !== dayKey;
+    });
+    delete state.dailyLog[dayKey];
     saveHistory();
     rebuildDailyLog();
     renderSummary();

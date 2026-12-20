@@ -1000,6 +1000,10 @@ body {
   opacity: 0.9;
 }
 
+.daily-log-item .daily-log-delete-btn {
+  margin-left: 8px;
+}
+
 .sessions-grid {
   display: flex;
   flex-direction: column;
